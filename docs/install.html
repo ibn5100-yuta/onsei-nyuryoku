@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>:root{padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}body{margin:0}</style>
+<title>音声入力アプリの入れ方</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Dela+Gothic+One&family=Zen+Kaku+Gothic+New:wght@400;500;700&family=JetBrains+Mono:wght@500&display=swap">
+<style>
+/* Layout: one reading column. Each step = number rail + instruction + a sample screen drawn in CSS. Warnings sit inline at the step they belong to. */
+:root {
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --fg: #1b2230;
+  --muted: #5b6577;
+  --line: #c9d0db;
+  --pc: #2f5fd0;
+  --pc-soft: #e8eefc;
+  --warn: #b54708;
+  --warn-soft: #fff4e5;
+  --ok: #1f7a4d;
+  --win-blue: #0a5aa8;
+  --win-blue-fg: #ffffff;
+  --font-display: "Dela Gothic One", "Zen Kaku Gothic New", "Hiragino Sans", "Yu Gothic", sans-serif;
+  --font-body: "Zen Kaku Gothic New", "Hiragino Sans", "Yu Gothic", "Meiryo", sans-serif;
+  --font-mono: "JetBrains Mono", "Consolas", monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #12161d; --surface: #1a2029; --fg: #e6eaf1; --muted: #9aa4b5; --line: #344052;
+  --pc: #7ea2ff; --pc-soft: #1b2640; --warn: #ffb454; --warn-soft: #2e2416; --ok: #5fd39b;
+  --win-blue: #0b4f93; --win-blue-fg: #ffffff; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #12161d; --surface: #1a2029; --fg: #e6eaf1; --muted: #9aa4b5; --line: #344052;
+  --pc: #7ea2ff; --pc-soft: #1b2640; --warn: #ffb454; --warn-soft: #2e2416; --ok: #5fd39b;
+  --win-blue: #0b4f93; --win-blue-fg: #ffffff; color-scheme: dark }
+
+body { background: var(--bg); color: var(--fg); font-family: var(--font-body); font-size: 16px; line-height: 1.8; }
+.wrap { max-width: 760px; margin: 0 auto; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); padding-block: 40px 64px; display: grid; gap: 44px; }
+h1, h2, h3 { text-wrap: balance; margin: 0; }
+h1 { font-family: var(--font-display); font-weight: 400; font-size: clamp(28px, 6.5vw, 44px); line-height: 1.35; letter-spacing: 0.02em; }
+h2 { font-size: 22px; font-weight: 700; line-height: 1.5; }
+h3 { font-size: 18px; font-weight: 700; line-height: 1.5; }
+p { margin: 0; }
+section { display: grid; gap: 16px; }
+.lead { color: var(--muted); font-size: 17px; }
+.eyebrow { font-size: 13px; letter-spacing: 0.12em; color: var(--muted); font-weight: 700; }
+.key { font-family: var(--font-mono); font-size: 0.85em; display: inline-block; padding: 0 8px; border: 1px solid var(--line); border-bottom-width: 3px; border-radius: 6px; background: var(--surface); white-space: nowrap; }
+.file { font-family: var(--font-mono); font-size: 0.9em; background: var(--pc-soft); padding: 1px 6px; border-radius: 4px; white-space: nowrap; }
+
+.facts { display: flex; flex-wrap: wrap; gap: 10px 28px; font-size: 15px; }
+.facts div { display: grid; }
+.facts dt { font-size: 12px; color: var(--muted); letter-spacing: 0.06em; font-weight: 700; }
+.facts dd { margin: 0; font-weight: 700; }
+dl { margin: 0; }
+
+ol.steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 36px; counter-reset: s; }
+ol.steps > li { counter-increment: s; display: grid; grid-template-columns: 40px 1fr; gap: 14px; }
+ol.steps > li::before { content: counter(s); font-family: var(--font-mono); font-size: 16px; width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; background: var(--pc); color: var(--bg); font-weight: 700; }
+.step { min-width: 0; display: grid; gap: 12px; }
+.step ul { margin: 0; padding-left: 1.2em; }
+
+.warn { background: var(--warn-soft); border-left: 3px solid var(--warn); padding: 10px 14px; border-radius: 0 8px 8px 0; font-size: 15px; }
+.warn b { color: var(--warn); }
+.tip { font-size: 14px; color: var(--muted); }
+
+/* sample screens */
+.sample { display: grid; gap: 6px; }
+.sample-label { font-size: 12px; color: var(--muted); letter-spacing: 0.08em; font-weight: 700; }
+.dlg { border: 1px solid var(--line); border-radius: 8px; background: var(--surface); box-shadow: 0 2px 10px rgb(0 0 0 / 0.08); overflow: hidden; max-width: 460px; font-size: 14px; }
+.dlg-title { padding: 6px 12px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--line); }
+.dlg-body { padding: 14px 16px; display: grid; gap: 8px; line-height: 1.7; }
+.dlg-btns { display: flex; justify-content: flex-end; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--line); flex-wrap: wrap; }
+.btn { font: inherit; font-size: 13px; border: 1px solid var(--line); border-radius: 4px; padding: 3px 16px; background: var(--bg); color: var(--fg); }
+.btn.press { border: 2px solid var(--pc); box-shadow: 0 0 0 3px var(--pc-soft); font-weight: 700; }
+.blue { background: var(--win-blue); color: var(--win-blue-fg); border-radius: 8px; max-width: 460px; padding: 18px 20px; display: grid; gap: 10px; font-size: 14px; }
+.blue .big { font-size: 20px; font-weight: 700; line-height: 1.4; }
+.blue .link { text-decoration: underline; font-weight: 700; outline: 2px solid var(--win-blue-fg); outline-offset: 3px; border-radius: 2px; justify-self: start; padding: 0 2px; }
+.blue .btns { display: flex; justify-content: flex-end; gap: 8px; }
+.blue .wbtn { border: 1px solid var(--win-blue-fg); padding: 3px 16px; border-radius: 3px; font-size: 13px; }
+.blue .wbtn.press { background: var(--win-blue-fg); color: var(--win-blue); font-weight: 700; }
+.files { border: 1px solid var(--line); border-radius: 8px; background: var(--surface); max-width: 460px; font-size: 14px; }
+.files div { padding: 6px 14px; border-bottom: 1px solid var(--line); display: flex; gap: 10px; align-items: center; }
+.files div:last-child { border-bottom: 0; }
+.files .hl { background: var(--pc-soft); font-weight: 700; }
+.files .ico { font-family: var(--font-mono); font-size: 11px; color: var(--muted); width: 44px; }
+.model { border: 2px solid var(--pc); border-radius: 10px; background: var(--surface); padding: 12px 16px; max-width: 460px; display: grid; gap: 4px; }
+.model .name { font-weight: 700; }
+.model .desc { font-size: 13px; color: var(--muted); font-family: var(--font-mono); }
+
+.tbl { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; min-width: 460px; font-size: 15px; }
+th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+thead th { font-size: 13px; color: var(--muted); font-weight: 700; }
+.summary { background: var(--pc-soft); border-radius: 12px; padding: 18px 20px; font-weight: 500; }
+.small { font-size: 14px; color: var(--muted); }
+a { color: var(--pc); }
+a:focus-visible { outline: 2px solid var(--pc); outline-offset: 2px; }
+</style>
+</head>
+<body>
+
+
+<div class="wrap">
+
+<header style="display:grid;gap:18px">
+  <div class="eyebrow">初めての人向け ・ Windows 10 / 11（64 ビット・Intel か AMD の PC）</div>
+  <h1>音声入力アプリの入れ方</h1>
+  <p class="lead">ファイルを 1 つダブルクリックすると、声で文字入力するアプリ「音声入力アプリ」が自動で入ります。あなたがする操作は、ボタンを押すことだけです。</p>
+  <dl class="facts">
+    <div><dt>かかる時間</dt><dd>10〜20 分</dd></div>
+    <div><dt>お金</dt><dd>無料</dd></div>
+    <div><dt>ダウンロード量</dt><dd>約 1〜3.5 GB</dd></div>
+    <div><dt>管理者のパスワード</dt><dd>要らない</dd></div>
+  </dl>
+</header>
+
+<section>
+  <h2>手順</h2>
+  <p class="tip">下の画面の絵は見本です。実際の画面と見た目が少し違うことがあります。</p>
+  <ol class="steps">
+
+    <li><div class="step">
+      <h3>ZIP ファイルを手に入れる</h3>
+      <p>ZIP は、複数のファイルを 1 つにまとめたファイルです。手に入れ方は 2 つあります。</p>
+      <ul>
+        <li>配った人から ZIP をもらう（LINE やメールなど）</li>
+        <li><a href="https://github.com/ibn5100-yuta/onsei-nyuryoku">配布のページ</a>（GitHub）で、緑の「Code」→「Download ZIP」を押す</li>
+      </ul>
+      <p class="tip">GitHub は、プログラムを置いておくサイトです。アカウントが無くても ZIP を落とせます。</p>
+    </div></li>
+
+    <li><div class="step">
+      <h3>ZIP を展開する</h3>
+      <p>ダウンロードした ZIP を右クリックして「すべて展開」→「展開」を押します。同じ名前のフォルダができます。</p>
+      <div class="warn"><b>ここが一番つまずきやすい所です。</b> ZIP をダブルクリックして中を見ただけの状態では、インストーラーは動きません。必ず「すべて展開」してください。</div>
+    </div></li>
+
+    <li><div class="step">
+      <h3>「インストール.bat」をダブルクリックする</h3>
+      <p>展開したフォルダを開くと、次のように並んでいます。</p>
+      <div class="sample">
+        <span class="sample-label">見本：展開したフォルダの中</span>
+        <div class="files">
+          <div><span class="ico">フォルダ</span>app</div>
+          <div><span class="ico">フォルダ</span>docs</div>
+          <div><span class="ico">フォルダ</span>installer</div>
+          <div><span class="ico">.bat</span>アンインストール.bat</div>
+          <div class="hl"><span class="ico">.bat</span>インストール.bat　← これをダブルクリック</div>
+          <div><span class="ico">.md</span>README.md</div>
+        </div>
+      </div>
+      <p class="tip">「.bat」が見えなくても、名前が「インストール」で歯車のような絵のファイルが同じものです。</p>
+    </div></li>
+
+    <li><div class="step">
+      <h3>青い警告が出たら「詳細情報」→「実行」</h3>
+      <p>インターネットから落としたファイルを初めて開くと、Windows が念のため止めることがあります。<b>配った人から直接もらった ZIP か、上の配布のページから落とした ZIP の時だけ</b>、次へ進んでください。インストーラーが中で落とす道具と部品は、公式の配布元から作者が確かめた版に決めてあり、中身が一致するかを確かめてから使います。声を文字にする AI は、標準の 2 種類だけ版を決めてあります（設定で別の AI を選んでいる時は、その時の最新の版を落とします）。</p>
+      <div class="sample">
+        <span class="sample-label">見本：Windows の確認画面</span>
+        <div class="blue">
+          <div class="big">Windows によって PC が保護されました</div>
+          <div>Microsoft Defender SmartScreen は認識されないアプリの起動を停止しました。</div>
+          <span class="link">① 詳細情報</span>
+          <div class="btns"><span class="wbtn press">② 実行</span><span class="wbtn">実行しない</span></div>
+        </div>
+      </div>
+      <p class="tip">「実行」のボタンは、「詳細情報」を押した後にだけ出ます。青い画面でなく「発行元を確認できませんでした」という白い画面が出た時は、「実行」を押します。黒い画面（文字が流れる画面）も開きますが、終わるまでそのままにしておいてください。会社や学校の PC で「実行」が出ない時は、そこで止めて、その PC の管理者に相談してください。</p>
+    </div></li>
+
+    <li><div class="step">
+      <h3>「始めますか？」で「OK」</h3>
+      <div class="sample">
+        <span class="sample-label">見本：インストーラーの最初の画面</span>
+        <div class="dlg">
+          <div class="dlg-title">音声入力アプリ</div>
+          <div class="dlg-body">
+            <p>声で文字入力する「音声入力アプリ」を入れます。</p>
+            <p>・NVIDIA の GPU があるので、GPU で速く文字にする部品も入れます<br>・インターネットから、部品と、声を文字にする AI をダウンロードします。10〜20 分ほどかかります<br>・管理者のパスワードは要りません<br>・声は PC の外へ出ません</p>
+          </div>
+          <div class="dlg-btns"><span class="btn press">OK</span><span class="btn">キャンセル</span></div>
+        </div>
+      </div>
+      <p>2 行目は PC によって変わります。GPU（画像処理用の部品）が無い PC では「CPU で動く軽い設定にします」と出ます。どちらでも、そのまま「OK」で大丈夫です。</p>
+      <p>このあと黒い画面で、ダウンロードと取り付けが自動で進みます。進み具合の棒が出るので、終わるまで待ちます。</p>
+    </div></li>
+
+    <li><div class="step">
+      <h3>「PC の起動時に自動で立ち上げますか？」に答える</h3>
+      <p>「はい」にすると、PC をつけるたびに自動で立ち上がります。「いいえ」の時は、スタートメニューの「音声入力アプリ」から起動します。あとから、アプリの設定の窓でも切り替えられます。</p>
+    </div></li>
+
+    <li><div class="step">
+      <h3>「できました」が出たら、試す</h3>
+      <p>画面右下（タスクトレイ）に丸いアイコンが出ます。<b>灰色の間は準備中、緑になったら使えます</b>（見えなければ「^」を押すと出ます）。</p>
+      <p>メモ帳を開いて、<span class="key">右 Ctrl</span> を押したまま「テストです」と話し、キーを離します。メモ帳に文字が入れば成功です。</p>
+      <p class="tip">右 Ctrl は、キーボードの右下、スペースキーの右の方にある「Ctrl」です。ノート PC には無いこともあります。その時は、アイコンをクリックして開く「設定・履歴」の窓の「設定」→「キーを登録」で、別のキーにできます。</p>
+    </div></li>
+
+  </ol>
+</section>
+
+<section>
+  <h2>ふだんの使い方</h2>
+  <div class="tbl">
+    <table>
+      <thead><tr><th>したいこと</th><th>操作</th></tr></thead>
+      <tbody>
+        <tr><td>声で文字を入れる</td><td><span class="key">右 Ctrl</span> を押している間に話して、離す</td></tr>
+        <tr><td>設定・履歴を開く</td><td>画面右下の丸いアイコンをクリック</td></tr>
+        <tr><td>よく使う言葉を登録する</td><td>アイコンを右クリック →「辞書を編集…」</td></tr>
+        <tr><td>使うマイクを変える</td><td>設定・履歴の窓の「マイク」</td></tr>
+        <tr><td>話している間だけ PC の音（動画・音楽）を消す</td><td>設定・履歴の窓の「設定」で「録音中は PC の音を消す」に印を付ける（最初は切）</td></tr>
+        <tr><td>前に話した文を見る・コピーする</td><td>設定・履歴の窓の「履歴」</td></tr>
+        <tr><td>アプリを終わる</td><td>アイコンを右クリック →「終了」</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="small">押している間は、画面の下の中央に「● 録音中」と音量の棒が出ます。録音の始まりと終わりに短い音が鳴ります（設定で消せます）。声は PC の外へ送られません。</p>
+</section>
+
+<section>
+  <h2>新しくする・やめる</h2>
+  <div class="tbl">
+    <table>
+      <thead><tr><th>したいこと</th><th>操作</th></tr></thead>
+      <tbody>
+        <tr><td>新しい版にする</td><td>新しい ZIP を落として展開し、もう一度 インストール.bat を開く。動いているアプリはいったん閉じて、終わったら起動し直す。<b>辞書・設定・記録はそのまま残る</b></td></tr>
+        <tr><td>PC から消す</td><td>アンインストール.bat を開く（スタートメニューの「音声入力アプリ のアンインストール」でも同じ）。記録（録音した声と文字）と辞書を残すかを聞かれる。消すのはインストーラーが入れた物だけで、アプリの場所に自分で置いた物は残る</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section>
+  <h2>困ったとき</h2>
+  <div class="tbl">
+    <table>
+      <thead><tr><th>こうなった</th><th>こうする</th></tr></thead>
+      <tbody>
+        <tr><td>「ZIP の中から直接開いています」と出た</td><td>手順 2 の「すべて展開」をしてから、展開したフォルダの方の インストール.bat を開く</td></tr>
+        <tr><td>「うまくいきませんでした（番号: E-…）」が出た</td><td>画面の説明どおりにする。ダウンロードの途中で止まった時は、もう一度 インストール.bat を開くと続きから進む。分からなければ、その番号を配った人に伝える</td></tr>
+        <tr><td>話しても文字が入らない</td><td>Windows の「設定」→「プライバシーとセキュリティ」→「マイク」で、マイクの使用がオンか確かめる。設定・履歴の窓の「マイク」で、声を出して棒が動くか確かめる</td></tr>
+        <tr><td>アイコンが灰色のまま</td><td>準備中です。GPU が無い PC では少し時間がかかります。直らなければ、アイコンに乗せて出る文を見る</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section>
+  <h2>インストーラーが中でしていること</h2>
+  <ol class="small" style="margin:0;padding-left:1.4em;display:grid;gap:6px">
+    <li>NVIDIA の GPU があるかを調べる（あれば GPU 用の部品とより正確な AI、無ければ CPU で速く動く軽い AI にする）</li>
+    <li>Python と部品を入れる道具（uv）を、公式の配布ページから作者が確かめた版で落とし、中身が公式と一致するかを確かめる</li>
+    <li>Python（プログラムを動かす土台）を、アプリの場所（%LOCALAPPDATA%\onsei-nyuryoku）の中にだけ入れる。PC にもとから入っている Python や、Windows の登録には触らない</li>
+    <li>部品を、作者が確かめた版で、1 つずつ中身の一致を確かめながら入れる</li>
+    <li>声を文字にする AI を 1 回だけダウンロードし、インターネットなしで読めるかを確かめる（標準の 2 つのモデルは、作者が確かめた版に固定）</li>
+    <li>新しくする時は、新しい版を別の場所に組み立てて、動くかを確かめてから入れ替える。確かめに落ちた時や途中で止まった時は、前の版のまま残す（PC が落ちて止まった時は、もう一度 インストール.bat を開くと、前の版に戻してから入れ直す）</li>
+    <li>スタートメニューにショートカットを作ってから、入れ替えを確定する（ここまでに止まった時は、前の版に戻す）。最初の設定は「右 Ctrl を押している間だけ録音」。辞書は空</li>
+    <li>アプリを起動して、すぐ止まらないかを確かめる。起動できなかった時は「E-START」と知らせる（プログラムは新しい版のまま。スタートメニューから起動するか、もう一度 インストール.bat を開く）</li>
+  </ol>
+</section>
+
+<p class="summary">一言でまとめると: ZIP を「すべて展開」して インストール.bat を開き、「OK」を押して待てば、右 Ctrl を押しながら話すだけで文字が入るようになります。</p>
+
+</div>
+
+</body>
+</html>

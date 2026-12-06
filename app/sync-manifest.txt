@@ -1,0 +1,7 @@
+dict_editor.py
+onsei.py
+model_pins.py
+overlay.py
+settings.py
+assets\start.wav
+assets\stop.wav

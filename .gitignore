@@ -1,0 +1,10 @@
+# app の下で開発用に起動した時にできる、利用者のデータ（録音・履歴・辞書・設定・モデル）を公開に載せない
+/app/記録/
+/app/辞書.txt
+/app/辞書.txt.tmp
+/app/config.json
+/app/config.json.tmp
+/app/config.json.broken-*
+/app/models/
+__pycache__/
+*.pyc

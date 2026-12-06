@@ -1,0 +1,3 @@
+# Windows のスクリプトは改行と BOM をそのまま保つ（ZIP で配った時に壊れないように）
+*.bat -text
+*.ps1 -text
