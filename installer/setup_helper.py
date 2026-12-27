@@ -68,6 +68,8 @@ def cmd_check(install_dir, name, app_dir=None):
     os.environ["HF_HUB_OFFLINE"] = "1"  # 本体と同じく、通信なしで読めることを確かめる
     sys.path.insert(0, str(Path(app_dir or install_dir)))
     import onsei
+    import updater  # noqa: F401  本体が後から読む物も、入れ替える前にそろっているか確かめる
+    import version  # noqa: F401
     model, device = onsei.load_model(name)
     print(f"DEVICE={device}")
     return 0

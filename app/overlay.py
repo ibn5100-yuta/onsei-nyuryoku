@@ -18,14 +18,20 @@ def level_ratio(rms):
 
 
 def overlay_view(recording, elapsed, level, notice, converting):
-    """状態 → 表示（文字, 棒の長さ or None）。何も出さない時は None。"""
+    """状態 → 表示（文字, 棒の長さ or None）。何も出さない時は None。notice = 出す知らせの文（無ければ空）。"""
     if recording:
         return f"● 録音中 {elapsed:.1f}秒", level_ratio(level)
     if notice:
-        return "クリップボードに残しました", None
+        return notice, None
     if converting:
         return "変換中…", None
     return None
+
+
+def bottom_center(work):
+    """作業領域（左, 上, 右, 下）→ 表示の左上の位置（下の中央・タスクバーの上）。"""
+    left, _top, right, bottom = work
+    return (left + right - W) // 2, bottom - H - 24
 
 
 def foreground():
@@ -96,8 +102,7 @@ class Overlay:
         wc = win32gui.WNDCLASS()
         wc.hInstance, wc.lpszClassName, wc.lpfnWndProc = hinst, "OnseiOverlay", self._proc
         win32gui.RegisterClass(wc)
-        left, _top, right, bottom = win32api.GetMonitorInfo(win32api.MonitorFromPoint((0, 0), 1))["Work"]
-        x, y = (left + right - W) // 2, bottom - H - 24  # 主モニタの作業領域の下中央（タスクバーの上）
+        x, y = bottom_center(win32api.GetMonitorInfo(win32api.MonitorFromPoint((0, 0), 1))["Work"])
         self.hwnd = win32gui.CreateWindowEx(EX_STYLE, "OnseiOverlay", "音声入力アプリ", win32con.WS_POPUP,
                                             x, y, W, H, 0, 0, hinst, None)
         win32gui.SetLayeredWindowAttributes(self.hwnd, 0, 225, win32con.LWA_ALPHA)
@@ -108,6 +113,13 @@ class Overlay:
         self.bar_bg = win32gui.CreateSolidBrush(win32api.RGB(80, 80, 80))
         self.bar_fg = win32gui.CreateSolidBrush(win32api.RGB(64, 192, 87))
         ctypes.windll.user32.SetTimer(self.hwnd, 1, 50, None)  # 50 ミリ秒ごとに状態を見る
+
+    def move_to_active_monitor(self):
+        """今使っている窓がある画面へ移す（画面が何枚もある時、見ていない画面に出さない）。分からなければ主モニタ。"""
+        import win32api
+        import win32gui
+        x, y = bottom_center(win32api.GetMonitorInfo(win32api.MonitorFromWindow(foreground() or 0, 1))["Work"])
+        win32gui.SetWindowPos(self.hwnd, -1, x, y, W, H, 0x0010)  # -1 = 最前面・0x0010 = 焦点を奪わない
 
     def _proc(self, hwnd, msg, wp, lp):
         import win32con
@@ -137,6 +149,11 @@ class Overlay:
             win32gui.ShowWindow(self.hwnd, 0)  # SW_HIDE
             return
         win32gui.InvalidateRect(self.hwnd, None, True)
+        if was is None or (v[1] is not None and was[1] is None):  # 出し始めと、変換中のまま次の録音を始めた時
+            try:
+                self.move_to_active_monitor()
+            except Exception:
+                log.exception("表示を今の画面へ移せなかった")  # 前の位置に出す
         if was is None:
             win32gui.ShowWindow(self.hwnd, 4)  # SW_SHOWNOACTIVATE（焦点を奪わずに出す）
 

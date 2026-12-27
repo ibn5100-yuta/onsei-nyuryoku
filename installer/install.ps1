@@ -6,6 +6,7 @@
 #   -NoShortcuts        スタートメニューと PC の起動時のショートカットを作らない
 #   -NoStart            終わった後にアプリを起動しない
 #   -Quiet              画面（メッセージ箱）を出さず、決まった答えで進む（PC の起動時に立ち上げる＝いいえ）
+#   -Update             アプリの中の「更新する」から呼ばれた時に付く。始めますか・閉じますかを聞かない（失敗と終わりは知らせる）
 #   -DryRun             入れる場所には何も書かない。GPU の判定と、道具（uv）のダウンロードと確認だけ行う
 #   -Device auto|gpu|cpu  GPU 用の部品を入れるか（ふだんは auto＝NVIDIA の GPU があれば入れる）
 param(
@@ -14,6 +15,7 @@ param(
     [switch]$NoStart,
     [switch]$Quiet,
     [switch]$DryRun,
+    [switch]$Update,
     [ValidateSet('auto', 'gpu', 'cpu')][string]$Device = 'auto'
 )
 
@@ -68,6 +70,7 @@ $AppLnkName   = "$Title.lnk"
 $UninstallLnkName = "$Title のアンインストール.lnk"
 
 $script:AppStopped = $false
+$script:NoAsk = $false       # アプリの中から更新する時だけ $true（押した後なので、もう聞かない）
 $script:SetupMutex = $null   # 二重実行止め（取れた時だけ入る。取れていない時は、戻しや片付けをしない）
 $script:Owned = $false       # 入れる場所がこのアプリの物と分かった（印があった・自分で印を書いた）時だけ $true。$false の間は、入れる場所の中を何も消さない
 
@@ -357,8 +360,8 @@ function Get-AppProcesses {
 # 入れ替えの前にアプリを閉じる
 function Stop-App {
     if ((Get-AppProcesses).Count -eq 0) { return }
-    $ans = Show-Msg ("更新のため、動いている「$Title」をいったん閉じます。`n話している途中なら、その分の文字は入りません。`n`n" +
-        "更新が終わったら、自動で起動し直します。") 'OKCancel' 'Information' 'OK'
+    $ans = if ($script:NoAsk) { 'OK' } else { Show-Msg ("更新のため、動いている「$Title」をいったん閉じます。`n話している途中なら、その分の文字は入りません。`n`n" +
+        "更新が終わったら、自動で起動し直します。") 'OKCancel' 'Information' 'OK' }
     if ($ans -ne 'OK') { Write-Host '中止しました。アプリは前のまま使えます。'; exit 0 }
     Get-AppProcesses | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
     for ($i = 0; $i -lt 30 -and (Get-AppProcesses).Count -gt 0; $i++) { Start-Sleep -Milliseconds 500 }
@@ -505,7 +508,8 @@ try {
             "・インターネットから、部品と、声を文字にする AI（合わせて $sizeText）をダウンロードします。10〜20 分ほどかかります`n" +
             "・管理者のパスワードは要りません`n・声は PC の外へ出ません（文字にする処理は、この PC の中だけで行います）`n`n始めますか？"
     }
-    $ans = Show-Msg $msg 'OKCancel' 'Question' 'OK'
+    $script:NoAsk = $Update -and $isUpdate
+    $ans = if ($script:NoAsk) { 'OK' } else { Show-Msg $msg 'OKCancel' 'Question' 'OK' }
     if ($ans -ne 'OK') { Write-Host '中止しました。'; exit 0 }
     Write-Host "  入れる場所: $InstallDir"
     Write-Host "  $deviceText"

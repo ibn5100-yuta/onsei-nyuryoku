@@ -105,7 +105,34 @@ def key_label(hotkey):
 
 # ---------- 窓（GUI のスレッドだけで扱う） ----------
 _window = [None]
-TABS = ["履歴", "辞書", "マイク", "設定"]
+TABS = ["履歴", "辞書", "マイク", "設定", "情報"]
+
+
+def tell_still_running(app):
+    """窓を × で閉じても終了しない事を、起動してから 1 回だけ知らせる（トレイのアイコンは「∧」の中に隠れやすい）。"""
+    if not getattr(app, "told_still_running", False):
+        app.told_still_running = True
+        app.tell("窓を閉じました。終了はしていません。画面右下のトレイ（見えなければ「^」の中）で動いています。終了は、アイコンを右クリック→「終了」")
+
+
+def info_rows(ctx):
+    """「情報」タブに出す行 [(見出し, 文字, 「開く」で開くフォルダ or None)]。"""
+    from version import VERSION
+    app = ctx.app
+    state = "読み込み中" if app.device == "?" else f"{app.device} で動作中"
+    try:
+        model = Path(ctx.find_model(app.cfg["model"]))
+    except Exception:
+        log.exception("モデルの保存先が分からなかった")
+        model = None
+    return [
+        ("バージョン", VERSION, None),
+        ("声を文字にするモデル", f"Whisper {app.cfg['model']}（{state}）", None),
+        ("モデルの保存先", str(model) if model else "見つかりませんでした", model),
+        ("録音と履歴の保存先", str(ctx.log_dir), Path(ctx.log_dir)),
+        ("辞書のファイル", str(ctx.dict_path), Path(ctx.dict_path).parent),
+        ("設定のファイル", str(ctx.config_path), Path(ctx.config_path).parent),
+    ]
 
 
 def copy_history_text(ctx, text):
@@ -137,7 +164,7 @@ def open_window(root, ctx, tab="履歴"):
     before = overlay.foreground()  # 閉じた時、見えない土台ではなくこの窓へ前面を返すため
     win = tk.Toplevel(root)
     win.title("音声入力アプリ 設定・履歴")
-    win.geometry("640x520")
+    win.geometry("640x700")
     _window[0] = win
     ttk.Style(win).configure("TNotebook.Tab", font=("Yu Gothic UI", 11), padding=(14, 4))
     nb = ttk.Notebook(win)
@@ -151,19 +178,23 @@ def open_window(root, ctx, tab="履歴"):
     dict_editor.build_frame(frames["辞書"], ctx.dict_path)
     mic = _MicTab(frames["マイク"], ctx)
     _settings_tab(frames["設定"], ctx)
+    refresh_info = _info_tab(frames["情報"], ctx)
 
     def on_tab(_event=None):
         name = TABS[nb.index("current")]
         mic.set_active(name == "マイク")  # 音量の棒は、このタブを開いている間だけ
         if name == "履歴":
             refresh_history()
+        if name == "情報":
+            refresh_info()
     nb.bind("<<NotebookTabChanged>>", on_tab)
 
     def on_close():
         mic.set_active(False)
         ctx.app.capture = None
-        win.destroy()
+        win.destroy()  # 閉じるのは窓だけ。アプリはトレイに残る
         root.after(50, lambda: overlay.give_back_focus(before))
+        tell_still_running(ctx.app)
     win.protocol("WM_DELETE_WINDOW", on_close)
     win.close = on_close
     nb.select(TABS.index(tab))
@@ -318,6 +349,73 @@ class _MicTab:
         self.stream.start()
 
 
+def _update_box(parent, ctx):
+    """「情報」タブの上: 変更の一覧を開く・新しい版を調べる・直した事を見て更新する。"""
+    import tkinter as tk
+    import webbrowser
+    from updater import RELEASES_URL
+    row = tk.Frame(parent)
+    row.pack(fill="x")
+    tk.Button(row, text="今までの変更の一覧（GitHub）", font=FONT,
+              command=lambda: webbrowser.open(RELEASES_URL)).pack(side="left")
+    up = getattr(ctx, "updater", None)
+    if up is None:  # 開発中の物（インストーラーで入れていない）では、更新は出さない
+        return
+    check = tk.Button(row, text="新しい版を調べる", font=FONT, command=lambda: up.start(up.check, by_user=True))
+    check.pack(side="left", padx=8)
+    msg = tk.Label(parent, font=FONT, anchor="w", fg="#1864ab", wraplength=580, justify="left")
+    msg.pack(fill="x", pady=(4, 0))
+    notes = tk.Text(parent, font=FONT, height=5, wrap="word")
+    go = tk.Button(parent, font=(FONT[0], FONT[1], "bold"), command=lambda: up.start(up.update))
+    shown = [None]
+
+    def tick():
+        if not parent.winfo_exists():
+            return
+        msg.config(text=up.message)
+        check.config(state="disabled" if up.busy else "normal")
+        go.config(state="disabled" if up.busy else "normal")
+        r = up.release
+        if r != shown[0]:
+            shown[0] = r
+            notes.pack_forget()
+            go.pack_forget()
+            if r:
+                notes.config(state="normal")
+                notes.delete("1.0", "end")
+                notes.insert("1.0", r["notes"] or "（説明はありません）")
+                notes.config(state="disabled")
+                notes.pack(fill="x", pady=4)
+                go.config(text=f"{r['version']} に更新する（数分間、使えなくなります）")
+                go.pack(anchor="w")
+        parent.after(300, tick)
+    tick()
+
+
+def _info_tab(parent, ctx):
+    import tkinter as tk
+    top = tk.Frame(parent)
+    top.pack(fill="x", padx=12, pady=(8, 0))
+    _update_box(top, ctx)
+    box = tk.Frame(parent)
+    box.pack(fill="both", expand=True, padx=12, pady=6)
+
+    def refresh():
+        for w in box.winfo_children():
+            w.destroy()
+        for label, value, folder in info_rows(ctx):
+            tk.Label(box, text=label, font=(FONT[0], FONT[1], "bold"), anchor="w").pack(fill="x", pady=(8, 0))
+            row = tk.Frame(box)
+            row.pack(fill="x")
+            if folder is not None:
+                tk.Button(row, text="開く", font=FONT, command=lambda f=folder: os.startfile(f)).pack(side="right", padx=(8, 0))
+            text = tk.Entry(row, font=FONT, relief="flat")  # 長い場所も、選んで写せて、横に送れる
+            text.insert(0, value)
+            text.config(state="readonly")
+            text.pack(side="left", fill="x", expand=True)
+    return refresh
+
+
 def _settings_tab(parent, ctx):
     import tkinter as tk
     app = ctx.app
@@ -384,6 +482,8 @@ def _settings_tab(parent, ctx):
     check("録音中は画面の下に表示を出す", cfg_flag("overlay"))
     check("録音中は PC の音を消す", cfg_flag("mute_while_recording", False))
     check("PC の起動時に音声入力アプリを立ち上げる", startup)
+    if getattr(ctx, "updater", None):
+        check("新しい版が出たら知らせる（GitHub に新しい版があるかだけを聞きます）", cfg_flag("update_check"))
 
     # ⑤ 録音の最長秒数
     row2 = tk.Frame(parent)

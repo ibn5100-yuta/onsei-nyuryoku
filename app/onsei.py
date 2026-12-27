@@ -39,7 +39,11 @@ RESTORE_DELAY_SEC = 1.5  # Ctrl+V の後、元のクリップボードを戻す�
 # SendInput はキーを「入力の列」に積むだけで、貼り付け先がいつ Ctrl+V を読むかは分からない（重いアプリは数百ミリ秒かかる）。
 # 早く戻すと、戻した古い文字の方が貼られる。長めに待つ（その間に本人がコピーしたら、今までどおり戻さない）
 REPEAT_GAP_SEC = 1.0     # 押しっぱなしの自動の繰り返しは、これより短い間隔で届く（Windows の最も遅い設定で約 0.4 秒）
-HWND_UNKNOWN = -1        # 離した時の窓を取れなかった印（どの窓とも一致しない＝貼らない）
+HWND_UNKNOWN = -1        # 話し始めた時の窓を取れなかった印（どの窓とも一致しない＝貼らない）
+MAX_CHARS_PER_SEC = 20   # 録音 1 秒あたりの文字数がこれを超えたら、話していないのに認識が作った文とみなす。
+# 実測（2026-12-27・文字ありの 4,229 件）: 作られた文（「ご視聴ありがとうございました」など）は 24.6 以上、ほかは最大 16.7
+HOLD_SEC = 120           # 話し始めた窓が前に無い時、戻るまで文字を持っておく秒数（過ぎたら貼らない。履歴には残る）
+SETTLE_SEC = 0.4         # 窓が戻ってから貼るまで待つ秒数（入力欄にカーソルが戻るのを待つ・通り過ぎただけの窓に貼らない）
 
 log = logging.getLogger("onsei")
 
@@ -72,6 +76,7 @@ CONFIG_CHECKS = {
     "model": lambda v: isinstance(v, str) and v.strip() != "",
     "max_record_sec": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v <= 3600,
     "overlay": _is_flag, "sound": _is_flag, "mute_while_recording": _is_flag, "suppress": _is_flag,
+    "update_check": _is_flag,
     "mic": lambda v: v is None or isinstance(v, str),
 }
 # 読めないファイルから、1 項目ずつ拾う形（"名前": 文字・true・false・null・数）
@@ -213,6 +218,12 @@ def load_model(name, device="cuda"):
     return WhisperModel(name, device="cpu", compute_type="int8", revision=revision), "CPU"
 
 
+def find_model(name):
+    """取得済みのモデルが入っているフォルダ（取得はしない。無ければ例外）。"""
+    from faster_whisper.utils import download_model
+    return Path(download_model(name, local_files_only=True, revision=model_pins.revision_for(name)))
+
+
 def transcribe(model, audio, words):
     segments, _ = model.transcribe(
         audio, language="ja", vad_filter=True,
@@ -230,6 +241,11 @@ def tidy_spaces(text):
         a, b = text[m.start() - 1:m.start()], text[m.end():m.end() + 1]
         return " " if _ASCII.fullmatch(a) and _ASCII.fullmatch(b) else ""
     return re.sub(r" +", keep, text)
+
+
+def is_phantom(text, audio_sec):
+    """人が話せない速さの文か（ほぼ無音の短い録音から、認識が作り出した文）。"""
+    return len(text) > MAX_CHARS_PER_SEC * audio_sec
 
 
 # ---------- 記録 ----------
@@ -343,9 +359,28 @@ def clip_seq():
     return ctypes.windll.user32.GetClipboardSequenceNumber()
 
 
+def screen_blocked():
+    """管理者の確認で画面が暗い間・ロック中か（キーを受ける画面を開けない）。この間のキーの上下は音声入力アプリに届かない。"""
+    u = ctypes.windll.user32
+    u.OpenInputDesktop.restype, u.CloseDesktop.argtypes = wintypes.HANDLE, [wintypes.HANDLE]
+    desk = u.OpenInputDesktop(0, False, 1)  # 1 = DESKTOP_READOBJECTS
+    if desk:
+        u.CloseDesktop(desk)
+    return not desk
+
+
 def foreground_window():
-    ctypes.windll.user32.GetForegroundWindow.restype = wintypes.HWND
-    return ctypes.windll.user32.GetForegroundWindow() or 0
+    """今の前面の窓。画面が暗い間やロック中は 0。"""
+    if screen_blocked():
+        return 0
+    u = ctypes.windll.user32
+    u.GetForegroundWindow.restype = wintypes.HWND
+    return u.GetForegroundWindow() or 0
+
+
+def other_modifier_down():
+    """Shift・Alt・Win が押されているか（この間に Ctrl+V を送ると、別のショートカットになる）。"""
+    return any(ctypes.windll.user32.GetAsyncKeyState(vk) & 0x8000 for vk in (0x10, 0x12, 0x5B, 0x5C))
 
 
 # Windows のクリップボードの履歴（Win+V）とクラウド同期（別の端末へ送る）に載せない印。
@@ -479,15 +514,20 @@ def copy_private(text, api=None, tries=20, wait=0.025):
 
 
 PASTE_OK = "成功"
-PASTE_LEFT = "見送り（窓が変わった・クリップボードへ）"
+PASTE_LEFT = "見送り（窓が変わった）"
+PASTE_NO_TARGET = "見送り（話し始めた窓が分からない・クリップボードへ）"
+PASTE_PHANTOM = "見送り（話していないのに出た文）"
+PASTE_HELD = "保留（話し始めた窓に戻ったら貼る）"  # その後の結果は onsei.log
 PASTE_RACED = "見送り（別のコピーが割り込んだ）"
 PASTE_KEYS_FAILED = "失敗（キーを送れない・クリップボードへ）"
+PASTE_KEYS_FAILED_HELD = "失敗（キーを送れない・履歴だけ）"
 
 
 def insert_text(text, send_paste=None, delay=RESTORE_DELAY_SEC, read_clip=None, seq=None,
-                write_clip=None, target_ok=lambda: True):
+                write_clip=None, target_ok=lambda: True, keep_on_fail=True):
     """クリップボードに置いて Ctrl+V で貼り、元の文字に戻す。戻り値 = 結果（PASTE_…）。
-    target_ok = 貼る先の窓がまだ同じか（Ctrl+V を送る直前に、もう一度確かめる）。"""
+    target_ok = 貼る先の窓がまだ同じか（Ctrl+V を送る直前に、もう一度確かめる）。
+    keep_on_fail = キーを送れなかった時に文字を残すか。後から自動で貼る時は False（その間に本人がコピーした物へ戻す）。"""
     write = write_clip or copy_private  # 呼んだ時に引く（試験で差し替えられるように）
     send_paste, read_clip, seq = send_paste or send_ctrl_v, read_clip or clip_text, seq or clip_seq
     try:
@@ -497,10 +537,6 @@ def insert_text(text, send_paste=None, delay=RESTORE_DELAY_SEC, read_clip=None, 
     mine = write(text)
     if mine is None:
         return PASTE_RACED          # 今のクリップボードは本人の新しいコピー → 貼らない・戻さない
-    if not target_ok():
-        return PASTE_LEFT           # 置いている間に窓が変わった → 貼らずに残す
-    if seq() != mine:
-        return PASTE_RACED
 
     def restore():
         if original is not None and seq() == mine:  # 本人が別の物をコピーしていたら戻さない
@@ -508,11 +544,19 @@ def insert_text(text, send_paste=None, delay=RESTORE_DELAY_SEC, read_clip=None, 
                 write(original)  # 戻す時も印を付ける（同じ文字が履歴にもう 1 件増えないように）
             except Exception:
                 log.exception("元のクリップボードの文字を戻せなかった")
+    if not target_ok():
+        restore()
+        return PASTE_LEFT           # 置いている間に窓が変わった → 貼らずに戻す（文字は呼んだ側が持っておく）
+    if seq() != mine:
+        return PASTE_RACED
     try:
         sent = send_paste()
     except Exception:
         restore()
         raise
+    if not sent and not keep_on_fail:
+        restore()
+        return PASTE_KEYS_FAILED_HELD
     if not sent:
         return PASTE_KEYS_FAILED    # Windows がキーを拒んだ（管理者の窓など）→ 文字は残す
     time.sleep(delay)
@@ -545,13 +589,19 @@ class App:
         self.key_lock = threading.Lock()  # held・wait_up・press_id を、キー監視と上限の処理が同時に書かないように
         self.press_id = 0          # キー監視が「押した」と数えた回数（押すたびに 1 増える）
         self.rec_press_id = None   # 今の録音を始めた押下の番号（上限の処理が、新しい押下の held を下ろさないように）
+        self.rec_hwnd = HWND_UNKNOWN  # 今の録音を始めた時の前面の窓＝貼る先
+        self.pending = []          # 貼る先の窓が前に無い間、持っておく文字 [(文字, 窓, 時刻)]。認識のスレッドだけが触る
+        self.fg_seen, self.fg_since = None, -1e9  # 見張りが最後に見た前面の窓と、それが前に出た時刻
+        self.blocked = screen_blocked
         self.recording = False
         self.frames, self.stream, self.press_t = [], None, 0.0
-        self.level, self.notice_until = 0.0, 0.0  # 直近の音の大きさ・「残しました」を出す期限
+        self.level, self.notice_until = 0.0, 0.0  # 直近の音の大きさ・知らせを出す期限
+        self.notice = ""
         self.on_state = lambda: None      # トレイの更新（main が差し替える）
         self.notify = lambda msg: None    # トレイの通知（main が差し替える）
         self.foreground = foreground_window
         self.play = play_sound
+        self.updating = False  # 更新のために録音を止めている間 True
         self.capture = None  # 設定の「キーを登録」中だけ: 次に押されたキーの名前を渡す先
         self.mic_warned = None
         self.get_mute, self.set_mute = get_speaker_mute, set_speaker_mute
@@ -629,7 +679,7 @@ class App:
             return None
         now = time.monotonic() if now is None else now
         return overlay_view(self.recording, now - self.press_t, self.level,
-                            now < self.notice_until, self.jobs.unfinished_tasks > 0)
+                            self.notice if now < self.notice_until else "", self.jobs.unfinished_tasks > 0)
 
     # --- 録音 ---
     def close_stream(self):
@@ -667,8 +717,10 @@ class App:
         finally:
             self.frames = []
 
-    def press(self, t, press_id=None):
+    def press(self, t, press_id=None, hwnd=None):
+        """hwnd = キーを押した瞬間の前面の窓（キー監視の中で取った物）。ここへ貼る。"""
         self.press_t, self.recording = t, True
+        self.rec_hwnd = self.foreground() if hwnd is None else hwnd
         self.rec_press_id = press_id
         self.update()
         beep_t = time.monotonic()
@@ -679,11 +731,8 @@ class App:
                 time.sleep(max(0.0, MUTE_AFTER_SOUND_SEC - (time.monotonic() - beep_t)))
             self.mute_on()
 
-    def release(self, t, hwnd=None):
-        """hwnd = キーを離した瞬間の前面の窓（キー監視の中で取った物）。貼る直前に違っていたら貼らない。
-        None は、離した信号が無い時（上限で確定した時）＝今の前面の窓を使う。"""
-        if hwnd is None:
-            hwnd = self.foreground()
+    def release(self, t):
+        """録音を確定する。貼る先は、離した時でなく話し始めた時の窓（話す間に割り込んだ確認の窓へ貼らないため）。"""
         try:
             audio = self.stop_capture()
         except Exception:
@@ -694,11 +743,12 @@ class App:
         if t - self.press_t < MIN_PRESS_SEC or audio.size == 0:
             self.recording = False
             self.update()
+            self.beep("stop")  # 捨てた時も、離した合図は鳴らす
             return False
-        self.jobs.put((audio, hwnd))
+        self.jobs.put((audio, self.rec_hwnd))
         self.recording = False  # 列に積んでから下ろす（表示が「録音中→変換中」で途切れないように）
         self.update()
-        self.beep("stop")  # マイクを閉じた後に鳴らす（録音には入らない）。0.3 秒未満で捨てた時は鳴らさない
+        self.beep("stop")  # マイクを閉じた後に鳴らす（録音には入らない）
         return True
 
     def check_limit(self, now):
@@ -706,8 +756,8 @@ class App:
         if not self.recording or now - self.press_t < self.cfg["max_record_sec"]:
             return False
         with self.key_lock:
-            # 上限の直前に離していて、その「離した」（と離した時の窓）がまだ列にあれば、そちらを先に処理する
-            # （上限の時の窓で上書きしない）。キー監視も同じ鍵の中で列に積むので、ここで見えない「離した」は無い
+            # 上限の直前に離していて、その「離した」がまだ列にあれば、そちらを先に処理する。
+            # キー監視も同じ鍵の中で列に積むので、ここで見えない「離した」は無い
             with self.events.mutex:
                 if any(e[0] == "up" for e in self.events.queue):
                     return False
@@ -719,6 +769,36 @@ class App:
                 self.held = False
         self.release(now)
         return True
+
+    def check_blocked(self, now):
+        """管理者の確認で画面が暗い間は、キーを離しても音声入力アプリに届かない。暗くなった時点で録音を区切る
+        （離した後の声や周りの会話まで録らない）。押し続けたまま戻った時は、繰り返しの信号で次の録音が始まる。"""
+        if not self.recording or not self.blocked():
+            return False
+        with self.key_lock:
+            with self.events.mutex:
+                if self.events.queue:  # 離した・押し直したが列にある → そちらを先に処理する
+                    return False
+            self.held = False
+        log.info("画面が暗くなった（管理者の確認・ロック）ので、録音を区切った")
+        self.release(now)
+        return True
+
+    def watch_window(self, now):
+        """前面の窓の切り替わりを覚える（戻った直後に貼らないため）。"""
+        try:
+            fg = self.foreground()
+        except Exception:
+            fg = 0
+        if fg != self.fg_seen:
+            # 初めて見た時は、切り替わりに数えない
+            self.fg_since = now if self.fg_seen is not None else self.fg_since
+            self.fg_seen = fg
+
+    def settled(self, hwnd):
+        """窓 hwnd が前に戻ってから少したち、Shift・Alt・Win も押されていないか。"""
+        return (self.fg_seen in (None, hwnd) and time.monotonic() - self.fg_since >= SETTLE_SEC
+                and not other_modifier_down())
 
     # --- キーフック（速く返す。重い処理は events 経由で別スレッド） ---
     def hook(self, ev, match):
@@ -734,34 +814,38 @@ class App:
                 gap, self.last_down_t = now - self.last_down_t, now
                 if self.wait_up and gap < REPEAT_GAP_SEC:
                     pass  # 上限で確定した後の、押しっぱなしの繰り返し → 次の録音は始めない
+                elif self.updating and not self.held:
+                    self.show_notice("更新中です")
                 elif not self.held:
                     self.wait_up = False  # 間が空いた押下＝押し直し（離した信号が届かなかった時も、これで戻る）
                     self.held = True
                     self.press_id += 1
-                    self.events.put(("down", now, self.press_id))  # 3 つ目＝押下の番号
+                    try:  # 押した瞬間の前面の窓を、ここで取る（後から取ると、その間に出た確認の窓が貼る先になる）
+                        hwnd = self.foreground()
+                    except Exception:
+                        hwnd = HWND_UNKNOWN
+                    self.events.put(("down", now, (self.press_id, hwnd)))
             elif ev.event_type == "up":
                 self.wait_up = False
                 if self.held:
                     self.held = False
-                    try:  # 離した瞬間の前面の窓を、ここで取る（後から取ると、その間に移った窓に貼ってしまう）
-                        hwnd = self.foreground()
-                    except Exception:
-                        hwnd = HWND_UNKNOWN
-                    self.events.put(("up", now, hwnd))  # 3 つ目＝離した瞬間の窓
+                    self.events.put(("up", now, None))
         # suppress=true: キーの本来の働き（無変換の IME 動作）を止める／false: アプリへ素通し（右 Ctrl+C などもそのまま効く）
         return not self.cfg.get("suppress", True)
 
     def event_loop(self):
         while True:
             try:
-                kind, t, extra = self.events.get(timeout=0.2)
+                kind, t, extra = self.events.get(timeout=0.1)
             except queue.Empty:
                 kind = None
             try:
                 if kind == "down":
-                    self.press(t, extra)
+                    self.press(t, *extra)
                 elif kind == "up":
-                    self.release(t, extra)
+                    self.release(t)
+                self.watch_window(time.monotonic())
+                self.check_blocked(time.monotonic())
                 self.check_limit(time.monotonic())
             except Exception:
                 log.exception("録音の開始・停止に失敗")
@@ -771,7 +855,11 @@ class App:
 
     def work_loop(self):
         while True:
-            audio, hwnd = self.jobs.get()
+            try:
+                audio, hwnd = self.jobs.get(timeout=0.1)
+            except queue.Empty:
+                self.flush_pending()
+                continue
             try:
                 self.process(audio, hwnd)
             except Exception:
@@ -779,6 +867,7 @@ class App:
             finally:
                 self.jobs.task_done()
                 self.update()
+            self.flush_pending()  # 認識待ちが続いていても、区切りごとに見る
 
     def process(self, audio, hwnd):
         words = load_words()
@@ -798,11 +887,11 @@ class App:
             text = transcribe(self.model, audio, words)
         sec = time.perf_counter() - t0
         text = tidy_spaces(text)  # 日本語の間の半角空白を消す（貼る文字・記録する文字とも）
-        extra["paste"] = self.paste(text, hwnd)
+        extra["paste"] = PASTE_PHANTOM if is_phantom(text, audio.size / SAMPLE_RATE) else self.paste(text, hwnd)
         save_record(audio, text, audio.size / SAMPLE_RATE, sec, self.device, self.cfg["model"], **extra)
 
     def same_window(self, hwnd):
-        """今の前面の窓が、離した瞬間の窓と同じか。窓を取れなかった（0・HWND_UNKNOWN・例外）時は同じとみなさない。"""
+        """今の前面の窓が、話し始めた窓と同じか。窓を取れなかった（0・HWND_UNKNOWN・例外）時は同じとみなさない。"""
         if not hwnd or hwnd == HWND_UNKNOWN:
             return False
         try:
@@ -814,17 +903,64 @@ class App:
         """貼り付けの結果を文字で返す（例外は外へ出さず、記録を飛ばさない）。"""
         if not text:
             return "文字なし"
+        if hwnd and hwnd != HWND_UNKNOWN:
+            back = self.same_window(hwnd)
+            # 同じ窓あての文字をまだ持っている時は、追い越さないように後ろへ並べる
+            waiting = any(h == hwnd for _, h, _ in self.pending)
+            status = self.deliver(text, hwnd) if back and not waiting and self.settled(hwnd) else PASTE_LEFT
+            if status != PASTE_LEFT:
+                return status
+            self.pending.append((text, hwnd, time.monotonic()))
+            if not back:  # もう戻っているなら、すぐ貼るので知らせない
+                self.show_notice("元の窓に戻ったら貼ります")
+                self.tell("別の窓が前に出たので、まだ貼っていません。話し始めた窓に戻ると貼ります")
+            return PASTE_HELD
+        return self.deliver(text, None)
+
+    def flush_pending(self):
+        """持っている文字を、話し始めた窓が前に戻っていれば貼る。認識のスレッドが、手の空いた時にくり返し呼ぶ。"""
+        if not self.pending:
+            return
+        now = time.monotonic()
         try:
-            if not self.same_window(hwnd):
-                status = PASTE_LEFT if copy_private(text) is not None else PASTE_RACED
+            fg = self.foreground()
+        except Exception:
+            fg = 0
+        # 期限の前に戻った窓の分は、認識待ちで見に来るのが遅れても捨てない（期限の後に戻った分は貼らない）
+        fresh = [p for p in self.pending
+                 if now - p[2] < HOLD_SEC or (p[1] == fg == self.fg_seen and self.fg_since - p[2] < HOLD_SEC)]
+        if len(fresh) < len(self.pending):
+            self.pending = fresh
+            log.info("保留の文字を貼らずに終えた（%s 秒の間に窓が戻らなかった）", HOLD_SEC)
+            self.tell("元の窓に戻らなかったので、貼りませんでした（設定・履歴の窓の「履歴」から写せます）")
+        ready = [p for p in self.pending if p[1] == fg]
+        if not ready or not self.settled(fg) or self.recording or self.held:
+            return
+        status = self.deliver("".join(p[0] for p in ready), fg, keep_on_fail=False)
+        if status != PASTE_LEFT:  # 貼る直前にまた窓が変わった時だけ、持ち続ける
+            self.pending = [p for p in self.pending if p[1] != fg]
+            log.info("保留の文字の結果: %s", status)
+        else:
+            self.fg_since = time.monotonic()  # 待ちを数え直す
+
+    def show_notice(self, msg):
+        self.notice, self.notice_until = msg, time.monotonic() + NOTICE_SEC
+
+    def deliver(self, text, hwnd, keep_on_fail=True):
+        """窓 hwnd へ貼る。hwnd が None（話し始めた窓が分からない）なら、貼らずにクリップボードへ置く。"""
+        try:
+            if hwnd is None:
+                status = PASTE_NO_TARGET if copy_private(text) is not None else PASTE_RACED
             else:  # Ctrl+V を送る直前にも、もう一度窓を確かめる（置いている間に移った窓へ貼らない）
-                status = insert_text(text, target_ok=lambda: self.same_window(hwnd))
-            if status == PASTE_LEFT:
-                self.notice_until = time.monotonic() + NOTICE_SEC
-                self.tell("窓が変わったので、貼らずにクリップボードへ入れました")
+                status = insert_text(text, target_ok=lambda: self.same_window(hwnd), keep_on_fail=keep_on_fail)
+            if status == PASTE_NO_TARGET:
+                self.show_notice("クリップボードに残しました")
+                self.tell("貼る先の窓が分からないので、クリップボードへ入れました（Ctrl+V で貼れます）")
+            elif status == PASTE_KEYS_FAILED_HELD:
+                self.tell("貼り付けのキーを送れませんでした（設定・履歴の窓の「履歴」から写せます）")
             elif status == PASTE_KEYS_FAILED:
                 log.warning("Windows が Ctrl+V の送信を拒んだ（管理者の窓など）")
-                self.notice_until = time.monotonic() + NOTICE_SEC
+                self.show_notice("クリップボードに残しました")
                 self.tell("貼り付けのキーを送れませんでした。文字はクリップボードにあります（Ctrl+V で貼れます）")
             elif status == PASTE_RACED:
                 self.tell("ほかのコピーと重なったので、貼りませんでした（設定・履歴の窓の「履歴」から写せます）")
@@ -836,6 +972,30 @@ class App:
         except Exception as e:
             log.exception("貼り付けに失敗")
             return f"例外: {e!r}"
+
+
+def pause_for_update(app, sleep=time.sleep):
+    """新しい録音を止め、話した分を文字にし終わるまで待つ（最長 90 秒）。待ちきれなければ False。"""
+    app.updating = True
+    for _ in range(900):
+        if not (app.recording or app.held or app.jobs.unfinished_tasks):  # 持っている文字は、もう履歴にある
+            return True
+        sleep(0.1)
+    return False
+
+
+def resume_after_update(app):
+    app.updating = False
+
+
+def make_updater(app, base=BASE):
+    """アプリの中からの更新。インストーラーで入れた物だけで働く（開発中の物は None）。"""
+    if not ((base / "start.pyw").exists() and (base / ".onsei-nyuryoku-install").exists()):
+        return None
+    import updater
+    up = updater.Updater(base, enabled=lambda: app.cfg.get("update_check", True), tell=app.tell)
+    up.prepare, up.finish = lambda: pause_for_update(app), lambda: resume_after_update(app)
+    return up
 
 
 def make_image(color):
@@ -880,9 +1040,11 @@ def main():
         log.info("録音のキーを %s に変更 suppress=%s", hotkey, cfg["suppress"])
         app.update()
 
+    update = make_updater(app)
     venv_pythonw = BASE / "runtime" / "venv" / "Scripts" / "pythonw.exe"
     ctx = type("Ctx", (), dict(app=app, config_path=CONFIG_PATH, dict_path=DICT_PATH, log_dir=LOG_DIR,
                                startup_target=venv_pythonw, workdir=BASE, apply_hotkey=staticmethod(apply_hotkey),
+                               find_model=staticmethod(find_model), updater=update,
                                copy_text=staticmethod(copy_private)))  # 履歴の「コピー」も、履歴・同期に載せない
 
     def open_settings(tab):
@@ -911,6 +1073,8 @@ def main():
     def startup(icon_):
         icon_.visible = True
         log.info("トレイ表示")
+        if update:
+            update.start(update.loop)
         if cfg_problem:
             app.tell(f"設定を読めなかったので、初めの設定で動かします（録音のキー: {settings.key_label(cfg['hotkey'])}）")
         # 録音中の表示は常に作り、出すかどうかは設定（overlay）を毎回見る
